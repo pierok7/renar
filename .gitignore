@@ -1,0 +1,30 @@
+# Dependencies & Build outputs
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/
+
+# Renar / Money encrypted vaults & backups (sensitive financial data) & signing keys
+*.renarvault
+*.renarbak
+*.moneyvault
+*.moneybak
+*.key
+*.bak
+*.db
+*.sqlite
+
+# Logs & OS artifacts
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Local project governance / agent workspace files
+.agents/
+project.config.json
+STATE.md

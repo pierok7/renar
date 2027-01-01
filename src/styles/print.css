@@ -1,0 +1,117 @@
+/* Print-only sheets & @media print */
+.print-only-sheet {
+  display: none;
+}
+
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin {
+  animation: spin 1s linear infinite;
+}
+
+@media print {
+  @page {
+    margin: 14mm;
+  }
+
+  html,
+  body,
+  #root {
+    height: auto !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    font-size: 11px !important;
+  }
+
+  .sidebar,
+  .topbar,
+  .no-print,
+  .toast-container,
+  .modal-backdrop {
+    display: none !important;
+  }
+
+  .app-shell,
+  .main-area,
+  .content-scroll {
+    display: block !important;
+    height: auto !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+  }
+
+  .print-only-sheet {
+    display: block !important;
+  }
+
+  .print-sheet-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    border-bottom: 2px solid #0f172a;
+    padding-bottom: 8px;
+    margin-bottom: 12px;
+  }
+
+  .print-sheet-title {
+    font-size: 16px;
+    font-weight: 700;
+    color: #0f172a;
+    margin-bottom: 2px;
+  }
+
+  .print-sheet-meta,
+  .print-sheet-date {
+    font-size: 11px;
+    color: #334155;
+  }
+
+  .print-ledger-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11px;
+  }
+
+  .print-ledger-table th,
+  .print-ledger-table td {
+    border: 1px solid #475569;
+    padding: 5px 7px;
+    text-align: left;
+    vertical-align: top;
+  }
+
+  .print-ledger-table th {
+    background: #f1f5f9 !important;
+    font-weight: 700;
+    color: #0f172a;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .print-ledger-table th.right,
+  .print-ledger-table td.right {
+    text-align: right;
+  }
+
+  .print-ledger-table tr {
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  .card {
+    box-shadow: none !important;
+    border: 1px solid #cbd5e1 !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+    margin-bottom: 12px;
+  }
+}

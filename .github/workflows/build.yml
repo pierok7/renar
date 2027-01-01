@@ -1,0 +1,269 @@
+name: Build & Release Renar (Windows & macOS)
+
+# ==============================================================================
+# GitHub Secrets used by this release workflow (repository: pierok7/renar):
+#   - TAURI_SIGNING_PRIVATE_KEY          : Ed25519 private key (`npx tauri signer generate`)
+#   - TAURI_SIGNING_PRIVATE_KEY_PASSWORD : Passphrase for the Ed25519 private key
+#   - RELEASE_REPO_TOKEN (optional)      : PAT with `contents: write` on `pierok7/renar-releases`
+#                                          used only by the `bridge-mirror` job so v0.2.x clients
+#                                          can seamlessly upgrade to v0.3.0+ on `pierok7/renar`.
+#
+# SECURITY NOTE (ADR-002 / ADR-007):
+#   Never commit private keys or tokens to this repository.
+#   Only the Ed25519 public key is stored in `src-tauri/tauri.conf.json`.
+#   All third-party GitHub Actions are pinned to immutable 40-char commit SHAs.
+# ==============================================================================
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions: {}
+
+jobs:
+  build:
+    permissions:
+      contents: write
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows
+            tauri_args: ""
+            rust_targets: ""
+            bundle_dir: src-tauri/target/release/bundle
+          - os: macos-latest
+            platform: macos
+            tauri_args: "--target universal-apple-darwin"
+            rust_targets: "aarch64-apple-darwin,x86_64-apple-darwin"
+            bundle_dir: src-tauri/target/universal-apple-darwin/release/bundle
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: ${{ matrix.rust_targets }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Security audit (npm production)
+        run: npm audit --omit=dev
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@3ed169ab7b00a47ce55e09fb7bbed0fb9990dade # cargo-audit
+
+      - name: Run cargo audit
+        run: cargo audit --file src-tauri/Cargo.lock
+
+      - name: TypeScript check & frontend tests
+        run: |
+          npx tsc --noEmit
+          npx vitest run
+
+      - name: Rust workspace tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --workspace
+
+      - name: Build, sign & upload draft release to pierok7/renar
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          owner: pierok7
+          repo: renar
+          tagName: v__VERSION__
+          releaseName: "Renar v__VERSION__"
+          releaseBody: "Renar v__VERSION__ — Ed25519-signed installers for Windows and macOS (Universal)."
+          releaseDraft: true
+          prerelease: false
+          includeUpdaterJson: true
+          args: ${{ matrix.tauri_args }}
+
+      - name: Upload Windows installers (.msi / .exe)
+        if: matrix.platform == 'windows'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: renar-windows-x64
+          path: |
+            ${{ matrix.bundle_dir }}/msi/*.msi
+            ${{ matrix.bundle_dir }}/nsis/*.exe
+          if-no-files-found: error
+
+      - name: Upload macOS bundles (.dmg / .app)
+        if: matrix.platform == 'macos'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: renar-macos-universal
+          path: |
+            ${{ matrix.bundle_dir }}/dmg/*.dmg
+            ${{ matrix.bundle_dir }}/macos/*.app
+          if-no-files-found: error
+
+  publish-release:
+    name: Verify updater manifest & publish release
+    needs: build
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    steps:
+      - name: Verify latest.json platforms and publish draft release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$WORK_DIR"' EXIT
+
+          echo "Checking draft release ${TAG_NAME} for latest.json..."
+          gh release download "$TAG_NAME" \
+            --repo pierok7/renar \
+            --pattern "latest.json" \
+            --dir "$WORK_DIR" \
+            --clobber
+
+          if [[ ! -s "$WORK_DIR/latest.json" ]]; then
+            echo "::error title=Missing latest.json::Draft release ${TAG_NAME} does not contain a non-empty latest.json."
+            exit 1
+          fi
+
+          python3 - "$WORK_DIR/latest.json" <<'PY'
+          import json, sys
+
+          with open(sys.argv[1], "r", encoding="utf-8") as fp:
+              manifest = json.load(fp)
+
+          platforms = manifest.get("platforms")
+          if not isinstance(platforms, dict) or not platforms:
+              print("::error title=Invalid latest.json::'platforms' object is missing or empty.", file=sys.stderr)
+              sys.exit(1)
+
+          keys = list(platforms.keys())
+          has_windows = any("windows-x86_64" in k for k in keys)
+          has_macos = any("darwin-" in k or "macos" in k for k in keys)
+
+          print(f"Found updater platforms: {', '.join(sorted(keys))}")
+          if not has_windows or not has_macos:
+              print(
+                  f"::error title=Incomplete updater platforms::Expected both Windows (windows-x86_64) and macOS (darwin-/macos), got {keys}.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+          PY
+
+          echo "Publishing release ${TAG_NAME} on pierok7/renar..."
+          gh release edit "$TAG_NAME" \
+            --repo pierok7/renar \
+            --draft=false
+
+  bridge-mirror:
+    name: Mirror bridge release to pierok7/renar-releases
+    needs: publish-release
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: read
+    env:
+      HAS_MIRROR_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN != '' }}
+    steps:
+      - name: Check bridge mirror secret
+        if: env.HAS_MIRROR_TOKEN != 'true'
+        run: |
+          echo "::notice title=Bridge mirror skipped::RELEASE_REPO_TOKEN is not configured; skipping mirror to pierok7/renar-releases."
+
+      - name: Checkout repository
+        if: env.HAS_MIRROR_TOKEN == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Mirror release assets and latest.json to pierok7/renar-releases
+        if: env.HAS_MIRROR_TOKEN == 'true'
+        env:
+          SOURCE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MIRROR_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          TAURI_VERSION="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          if [[ "$PKG_VERSION" != "$TAURI_VERSION" ]]; then
+            echo "::error title=Version mismatch::package.json (${PKG_VERSION}) != src-tauri/tauri.conf.json (${TAURI_VERSION})."
+            exit 1
+          fi
+          EXPECTED_TAG="v${PKG_VERSION}"
+          if [[ "$TAG_NAME" != "$EXPECTED_TAG" ]]; then
+            echo "::error title=Tag mismatch::Tag ${TAG_NAME} does not match expected version tag ${EXPECTED_TAG}."
+            exit 1
+          fi
+
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$WORK_DIR"' EXIT
+
+          echo "Downloading release assets for ${TAG_NAME} from pierok7/renar..."
+          GH_TOKEN="$SOURCE_TOKEN" gh release download "$TAG_NAME" \
+            --repo pierok7/renar \
+            --dir "$WORK_DIR" \
+            --clobber
+
+          shopt -s nullglob
+          ASSETS=("$WORK_DIR"/*)
+          if [[ ${#ASSETS[@]} -eq 0 ]]; then
+            echo "::error title=No release assets::No assets downloaded for ${TAG_NAME}."
+            exit 1
+          fi
+
+          HAS_LATEST=false
+          HAS_EXE=false
+          HAS_MSI=false
+          HAS_DMG=false
+          for asset in "${ASSETS[@]}"; do
+            base="$(basename "$asset")"
+            [[ "$base" == "latest.json" ]] && HAS_LATEST=true
+            [[ "$base" == *.exe ]] && HAS_EXE=true
+            [[ "$base" == *.msi ]] && HAS_MSI=true
+            [[ "$base" == *.dmg ]] && HAS_DMG=true
+          done
+
+          if [[ "$HAS_LATEST" != "true" || "$HAS_EXE" != "true" || "$HAS_MSI" != "true" || "$HAS_DMG" != "true" ]]; then
+            echo "::error title=Missing expected assets::Expected latest.json, .exe, .msi, and .dmg (got latest=${HAS_LATEST}, exe=${HAS_EXE}, msi=${HAS_MSI}, dmg=${HAS_DMG})."
+            exit 1
+          fi
+
+          echo "Publishing bridge mirror release ${TAG_NAME} to pierok7/renar-releases..."
+          if GH_TOKEN="$MIRROR_TOKEN" gh release view "$TAG_NAME" --repo pierok7/renar-releases >/dev/null 2>&1; then
+            GH_TOKEN="$MIRROR_TOKEN" gh release upload "$TAG_NAME" "${ASSETS[@]}" \
+              --repo pierok7/renar-releases \
+              --clobber
+          else
+            GH_TOKEN="$MIRROR_TOKEN" gh release create "$TAG_NAME" "${ASSETS[@]}" \
+              --repo pierok7/renar-releases \
+              --title "Renar ${TAG_NAME} (Bridge Mirror)" \
+              --notes "Bridge mirror of Renar ${TAG_NAME} from pierok7/renar for legacy v0.2.x updater clients. Future releases are served directly from https://github.com/pierok7/renar/releases."
+          fi

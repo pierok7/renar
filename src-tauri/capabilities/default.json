@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Default capabilities for Renar desktop application (offline-first with signed Ed25519 manual updater)",
+  "windows": ["main"],
+  "permissions": ["core:default", "core:webview:allow-print", "updater:default"]
+}

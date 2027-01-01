@@ -1,0 +1,23 @@
+[package]
+name = "renar-core"
+version = "0.3.0"
+description = "Renar core domain, storage, cryptography and import/export library"
+authors = ["Pierpaolo Aquilar"]
+license = "GPL-3.0-only"
+repository = "https://github.com/pierok7/renar"
+edition = "2021"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+rusqlite = { version = "0.43", features = ["bundled", "backup", "serialize"] }
+argon2 = "0.5"
+aes-gcm = "0.10"
+rand = "0.8"
+sha2 = "0.10"
+zeroize = { version = "1", features = ["derive"] }
+subtle = "2"
+rust_xlsxwriter = "0.105"
+calamine = { version = "0.41", features = ["dates"] }
+lopdf = { version = "0.48", default-features = false }
+csv = "1"
+chrono = { version = "0.4", features = ["serde"] }
